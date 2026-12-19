@@ -92,7 +92,7 @@ def main():
     parser = argparse.ArgumentParser(description="LZU F308 数据库本地加密迁移工具")
     parser.add_argument("--input", required=True, help="输入的 Excel (.xlsx) / CSV / JSON 台账路径")
     parser.add_argument("--output", default="data/datasets.enc.json", help="输出的加密 JSON 路径")
-    parser.add_argument("--operator", default="霍奕含 (管理员)", help="实名维护人标识")
+    parser.add_argument("--operator", default="霍一韩 (管理员)", help="实名维护人标识")
     parser.add_argument("--version", type=int, default=2, help="设定数据包版本号")
     args = parser.parse_args()
 

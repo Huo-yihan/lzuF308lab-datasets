@@ -241,7 +241,7 @@
         schema: "LZU_F308_ENC_DB_V2",
         version: cleanPayload.version,
         updatedAt: cleanPayload.updatedAt,
-        updatedBy: cleanPayload.updatedBy,
+        updatedBy: "管理员",
         recordCount: cleanPayload.datasets.length,
         kdf: {
           name: "PBKDF2",
@@ -305,6 +305,71 @@
       } catch (e) {
         return null;
       }
+    }
+
+    /* ==================== 4.5 脱敏公开目录生成与双通道免登录拉取 ==================== */
+    buildSanitizedPublicCatalog(plainDb) {
+      const publicDatasets = (plainDb.datasets || [])
+        .filter((d) => d.accessLevel === "PUBLIC")
+        .map((d) => {
+          const copy = { ...d };
+          delete copy.updatedBy;
+          delete copy.curator;
+          return copy;
+        });
+      return {
+        schema: "LZU_F308_PUBLIC_DB_V2.4",
+        version: Number(plainDb.version) || 3,
+        updatedAt: plainDb.updatedAt || formatTimestamp(),
+        recordCount: publicDatasets.length,
+        datasets: publicDatasets
+      };
+    }
+
+    async fetchLatestPublicCatalog() {
+      const gh = this.getGitHubConfig();
+      const publicPath = "data/public.json";
+      let staticPub = null;
+      let apiPub = null;
+
+      const staticTask = (async () => {
+        try {
+          const res = await fetch(`./${publicPath}?t=${Date.now()}`, { cache: "no-store" });
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data && Array.isArray(data.datasets)) {
+            staticPub = { catalog: data, source: "STATIC_ORIGIN" };
+          }
+        } catch (e) {}
+      })();
+
+      const apiTask = (async () => {
+        if (!gh.owner || !gh.repo) return;
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 3500);
+          const headers = { Accept: "application/vnd.github+json" };
+          if (gh.token) headers["Authorization"] = `Bearer ${gh.token}`;
+          const url = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents/${publicPath}?ref=${encodeURIComponent(gh.branch)}&_t=${Date.now()}`;
+          const res = await fetch(url, { headers, cache: "no-store", signal: controller.signal });
+          clearTimeout(timer);
+          if (!res.ok) return;
+          const meta = await res.json();
+          if (meta && meta.content) {
+            const parsed = JSON.parse(base64ToUtf8(meta.content));
+            if (parsed && Array.isArray(parsed.datasets)) {
+              apiPub = { catalog: parsed, source: "GITHUB_API" };
+            }
+          }
+        } catch (e) {}
+      })();
+
+      await Promise.all([staticTask, apiTask]);
+      if (apiPub && staticPub) {
+        return Number(apiPub.catalog.version || 0) >= Number(staticPub.catalog.version || 0) ? apiPub : staticPub;
+      }
+      if (apiPub || staticPub) return apiPub || staticPub;
+      throw new Error("无法加载公开数据集目录 data/public.json");
     }
 
     /* ==================== 5. 双通道防缓存拉取最新版数据包 ==================== */
@@ -475,11 +540,13 @@
           auditLogs: [auditRecord, ...(fallbackPlainDb.auditLogs || [])]
         };
         const nextEnvelope = await this.encryptDatabase(nextPlainDb, passphrase);
+        const nextPublicCatalog = this.buildSanitizedPublicCatalog(nextPlainDb);
         await this.saveOfflineSnapshot(nextEnvelope, "");
         return {
           mode: "LOCAL_ONLY",
           plainDb: nextPlainDb,
           envelope: nextEnvelope,
+          publicCatalog: nextPublicCatalog,
           mergedRemote: false
         };
       }
@@ -568,10 +635,48 @@
       const newSha = (putResult.content && putResult.content.sha) || "";
       await this.saveOfflineSnapshot(nextEnvelope, newSha);
 
+      // 同步更新脱敏公开目录 data/public.json（剔除所有人名与组内受限条目，确保免登录游客打开也是最新公开版）
+      const nextPublicCatalog = this.buildSanitizedPublicCatalog(nextPlainDb);
+      try {
+        const pubApiUrl = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents/data/public.json`;
+        const pubGet = await fetch(`${pubApiUrl}?ref=${encodeURIComponent(gh.branch)}&_t=${Date.now()}`, {
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${gh.token}`
+          },
+          cache: "no-store"
+        });
+        let pubSha = "";
+        if (pubGet.ok) {
+          const pubMeta = await pubGet.json();
+          pubSha = pubMeta.sha || "";
+        }
+        const pubFormatted = JSON.stringify(nextPublicCatalog, null, 2) + "
+";
+        const pubPutBody = {
+          message: `chore(public): sync sanitized public catalog v${nextVersion} (${nextPublicCatalog.recordCount} public items)`,
+          content: utf8ToBase64(pubFormatted),
+          branch: gh.branch
+        };
+        if (pubSha) pubPutBody.sha = pubSha;
+        await fetch(pubApiUrl, {
+          method: "PUT",
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${gh.token}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify(pubPutBody)
+        });
+      } catch (pubSyncErr) {
+        console.warn("Public catalog secondary sync warning:", pubSyncErr);
+      }
+
       return {
         mode: "GITHUB_SYNCED",
         plainDb: nextPlainDb,
         envelope: nextEnvelope,
+        publicCatalog: nextPublicCatalog,
         sha: newSha,
         mergedRemote
       };

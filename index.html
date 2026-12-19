@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <title>兰州大学 F308 课题组科研数据中心 · v2.2</title>
+  <title>兰州大学 F308 课题组科研数据中心 · v2.4</title>
   <style>
     :root {
       --lzu-navy: #0b2447;
@@ -772,7 +772,7 @@
 <body>
 
   <!-- ==================== 1. 首屏强制中文实名 + 访问口令双重门禁 ==================== -->
-  <div id="auth-gate-overlay" class="gate-overlay">
+  <div id="auth-gate-overlay" class="gate-overlay is-hidden">
     <div class="gate-card">
       <div class="gate-banner">
         <div class="gate-eyebrow">Lanzhou University · F308 Research Group</div>
@@ -812,7 +812,10 @@
             <span>在个人常用电脑记住实名身份 14 天（实验室公用电脑请取消勾选；口令仅驻留当前会话，关闭浏览器自动锁死）</span>
           </label>
           <button type="submit" id="btn-gate-unlock" class="btn btn-primary btn-block">
-            实名登记并解密进入数据中心
+            实名登记并解锁全部数据 / 管理权限
+          </button>
+          <button type="button" id="btn-gate-cancel" class="btn btn-outline btn-block" style="margin-top:8px;">
+            暂不登录，返回公开数据浏览
           </button>
         </form>
       </div>
@@ -826,7 +829,7 @@
         <div class="brand-seal">F308</div>
         <div>
           <div class="brand-title">兰州大学 F308 课题组科研数据中心</div>
-          <div class="brand-sub">遥感地球观测 · 农业草地生态 · 微观调研数据库 · GitHub 实时同步 v2.2</div>
+          <div class="brand-sub">遥感地球观测 · 农业草地生态 · 微观调研数据库 · GitHub 实时同步 v2.4</div>
         </div>
       </div>
 
@@ -837,16 +840,16 @@
         </div>
         <button type="button" class="top-btn" id="btn-force-refresh" title="绕过缓存核验云端最新版本">↻ 刷新最新版</button>
 
-        <div class="operator-pill">
-          <span id="operator-display">未登录</span>
-          <button type="button" id="btn-switch-operator">[切换/锁定]</button>
+        <div class="operator-pill" id="operator-pill-box">
+          <span id="operator-display">游客浏览（公开数据）</span>
+          <button type="button" id="btn-switch-operator">[登录 / 解锁]</button>
         </div>
 
-        <a href="./templates/LZU_F308_数据录入标准模板.xlsx" download="LZU_F308_数据录入标准模板.xlsx" class="top-btn top-btn-template">📥 下载 Excel 模板</a>
-        <button type="button" class="top-btn top-btn-accent" id="btn-open-import">📤 上传 Excel 更新</button>
-        <button type="button" class="top-btn" id="btn-open-add">+ 单条新增</button>
-        <button type="button" class="top-btn" id="btn-open-audit">更新日志 (<span id="audit-count-badge">0</span>)</button>
-        <button type="button" class="top-btn" id="btn-open-github">⚙ GitHub 直连配置</button>
+        <a href="./templates/LZU_F308_数据录入标准模板.xlsx" download="LZU_F308_数据录入标准模板.xlsx" style="display:none;" class="admin-only-ctrl top-btn top-btn-template">📥 下载 Excel 模板</a>
+        <button type="button" style="display:none;" class="admin-only-ctrl top-btn top-btn-accent" id="btn-open-import">📤 上传 Excel 更新</button>
+        <button type="button" style="display:none;" class="admin-only-ctrl top-btn" id="btn-open-add">+ 单条新增</button>
+        <button type="button" style="display:none;" class="admin-only-ctrl top-btn" id="btn-open-audit">更新日志 (<span id="audit-count-badge">0</span>)</button>
+        <button type="button" style="display:none;" class="admin-only-ctrl top-btn" id="btn-open-github">⚙ GitHub 直连配置</button>
       </div>
     </div>
   </header>
@@ -854,7 +857,7 @@
   <!-- ==================== 3. 主工作区 ==================== -->
   <main class="main-wrap">
     <!-- 快捷 Excel 模板闭环更新引导条 -->
-    <section class="workflow-strip">
+    <section class="workflow-strip admin-only-ctrl" style="display:none;">
       <div class="workflow-steps">
         <span class="wf-badge">推荐批量更新方式</span>
         <span><strong>第 1 步：</strong>下载带下拉框与自动校验的 Excel 模板（或导出当前全量台账）</span>
@@ -936,7 +939,7 @@
       <select id="filter-category" class="filter-select"><option value="">全部学科主题</option></select>
       <select id="filter-scale" class="filter-select"><option value="">全部空间尺度</option></select>
       <select id="filter-modality" class="filter-select"><option value="">全部数据模态</option></select>
-      <select id="filter-access" class="filter-select">
+      <select id="filter-access" class="filter-select admin-only-ctrl" style="display:none;">
         <option value="">全部开放层级</option>
         <option value="PUBLIC">公开共享数据</option>
         <option value="LAB_INTERNAL">全部组内专属数据</option>
@@ -944,7 +947,7 @@
         <option value="TIER:内部调研·户级">↳ 牧户微观调研 (户级)</option>
         <option value="TIER:内部调研·地块级">↳ 草场地块与实验 (地块级)</option>
       </select>
-      <select id="filter-curator" class="filter-select"><option value="">全部整理/负责人</option></select>
+      <select id="filter-curator" class="filter-select admin-only-ctrl" style="display:none;"><option value="">全部整理/负责人</option></select>
       <div class="year-filter-group">
         <span>研究期覆盖:</span>
         <input type="number" id="filter-year-from" placeholder="起始年" min="1800" max="2100" />
@@ -970,7 +973,7 @@
               <th>空间尺度 / 分辨率</th>
               <th>时间跨度</th>
               <th>级别</th>
-              <th>最近维护人</th>
+              <th id="th-maintainer" style="display:none;">最近维护人</th>
               <th style="width:185px;">操作</th>
             </tr>
           </thead>
@@ -1237,7 +1240,8 @@
         <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:20px;">
           <button type="button" id="btn-save-gh-config" class="btn btn-primary btn-sm">保存直连配置</button>
           <button type="button" id="btn-test-gh-config" class="btn btn-outline btn-sm">测试仓库读写权限</button>
-          <button type="button" id="btn-download-enc-json" class="btn btn-outline btn-sm">手动下载 datasets.enc.json（公用电脑免令牌兜底）</button>
+          <button type="button" id="btn-download-enc-json" class="btn btn-outline btn-sm">下载加密全量包 datasets.enc.json</button>
+          <button type="button" id="btn-download-pub-json" class="btn btn-outline btn-sm">下载脱敏公开包 public.json</button>
         </div>
 
         <hr style="border:none;border-top:1px solid var(--border);margin:18px 0;" />
@@ -1279,7 +1283,26 @@
       let rawEnvelope = null;
       let currentSourceMode = "STATIC_ORIGIN";
       let activePassphrase = "";
-      let plainDb = { version: 1, updatedAt: "", updatedBy: "", datasets: [], auditLogs: [] };
+      let isAdminUnlocked = false;
+      let plainDb = { version: 3, updatedAt: "", updatedBy: "", datasets: [], auditLogs: [] };
+
+      function applyRoleVisibility() {
+        document.querySelectorAll(".admin-only-ctrl").forEach((el) => {
+          el.style.display = isAdminUnlocked ? "" : "none";
+        });
+        const thMaint = document.getElementById("th-maintainer");
+        if (thMaint) thMaint.style.display = isAdminUnlocked ? "" : "none";
+        const opDisp = document.getElementById("operator-display");
+        const opBtn = document.getElementById("btn-switch-operator");
+        if (isAdminUnlocked) {
+          const op = syncEngine.getSavedOperator();
+          opDisp.textContent = op ? `实名：${op.name} (${op.roleGrade})` : "已解锁全量权限";
+          opBtn.textContent = "[退出/锁定]";
+        } else {
+          opDisp.textContent = "游客浏览 · 公开数据";
+          opBtn.textContent = "[登录/管理]";
+        }
+      }
       let pendingImportedRecords = [];
 
       const chartsEngine = new F308Charts({
@@ -1325,6 +1348,26 @@
         label.textContent = text;
       }
 
+      async function loadGuestPublicView() {
+        isAdminUnlocked = false;
+        applyRoleVisibility();
+        try {
+          const loadedPub = await syncEngine.fetchLatestPublicCatalog();
+          const pubData = loadedPub.catalog;
+          plainDb = {
+            version: pubData.version || 3,
+            updatedAt: pubData.updatedAt || "",
+            updatedBy: "",
+            datasets: (pubData.datasets || []).map((d) => ({ ...d, updatedBy: "" })),
+            auditLogs: []
+          };
+          updateSyncIndicator("OK", `v${plainDb.version} · 公开数据视图 (${plainDb.datasets.length} 项)`);
+          refreshAllViews();
+        } catch (e) {
+          console.warn("Public JSON load failed:", e);
+        }
+      }
+
       async function bootstrapPortal() {
         const gatePill = document.getElementById("gate-version-pill");
         const savedOp = syncEngine.getSavedOperator();
@@ -1333,18 +1376,21 @@
           document.getElementById("gate-role").value = savedOp.roleGrade;
         }
 
+        // 默认直接进入公开数据浏览（免登录，不显示人名与内部数据）
+        await loadGuestPublicView();
+
         try {
           const loaded = await syncEngine.fetchLatestEnvelope();
           rawEnvelope = loaded.envelope;
           currentSourceMode = loaded.source;
-          gatePill.innerHTML = `<span>● 已连接最新数据仓 v${rawEnvelope.version || 1} · 共 ${rawEnvelope.recordCount || "--"} 项科研数据待实名解锁</span>`;
+          gatePill.innerHTML = `<span>● 已连接最新数据仓 v${rawEnvelope.version || 3} · 共 ${rawEnvelope.recordCount || "--"} 项（含组内加密数据）</span>`;
 
           const sessionPass = syncEngine.getSessionPassphrase();
           if (savedOp && sessionPass) {
             await unlockWithCredentials(savedOp.name, savedOp.roleGrade, sessionPass, true, true);
           }
         } catch (err) {
-          gatePill.innerHTML = `<span style="color:#fca5a5;">● 数据仓读取提示：${escapeHtml(err.message)}</span>`;
+          gatePill.innerHTML = `<span style="color:#fca5a5;">● 数据仓连接提示：${escapeHtml(err.message)}</span>`;
         }
       }
 
@@ -1362,6 +1408,8 @@
           activePassphrase = passphrase;
           syncEngine.saveSessionPassphrase(passphrase);
           plainDb = decrypted;
+          isAdminUnlocked = true;
+          applyRoleVisibility();
 
           document.getElementById("auth-gate-overlay").classList.add("is-hidden");
           document.getElementById("operator-display").textContent = `实名：${op.name} (${op.roleGrade})`;
@@ -1477,13 +1525,19 @@
         document.getElementById("kpi-total-count").textContent = total;
         document.getElementById("kpi-category-count").textContent = `覆盖 ${cats} 个学科专题领域`;
         document.getElementById("kpi-public-count").textContent = pubCount;
-        document.getElementById("kpi-internal-count").textContent = intCount;
-        document.getElementById("kpi-public-ratio").textContent = `${pubPct}% 公开`;
-        document.getElementById("kpi-split-bar").style.width = `${pubPct}%`;
+        if (isAdminUnlocked) {
+          document.getElementById("kpi-internal-count").textContent = intCount;
+          document.getElementById("kpi-public-ratio").textContent = `${pubPct}% 公开`;
+          document.getElementById("kpi-split-bar").style.width = `${pubPct}%`;
+        } else {
+          document.getElementById("kpi-internal-count").textContent = "已加密";
+          document.getElementById("kpi-public-ratio").textContent = "游客免登录";
+          document.getElementById("kpi-split-bar").style.width = "100%";
+        }
         document.getElementById("kpi-year-span").textContent = years.length ? `${Math.min(...years)} – ${Math.max(...years)}` : "--";
         document.getElementById("kpi-scale-summary").textContent = `涵盖 ${scales} 类空间研究尺度`;
         document.getElementById("kpi-version-tag").textContent = `v${plainDb.version || 1}`;
-        document.getElementById("kpi-last-editor").textContent = plainDb.updatedBy || "系统初始化";
+        document.getElementById("kpi-last-editor").textContent = isAdminUnlocked ? (plainDb.updatedBy || "管理员") : "公开视图 (已隐藏人名)";
         document.getElementById("kpi-last-time").textContent = `最近更新：${plainDb.updatedAt || "--"}`;
         document.getElementById("audit-count-badge").textContent = (plainDb.auditLogs || []).length;
       }
@@ -1523,12 +1577,11 @@
               </td>
               <td style="white-space:nowrap;font-size:12.5px;">${escapeHtml(yearStr)}</td>
               <td>${getTierBadgeHtml(d)}</td>
-              <td style="font-size:12px;color:var(--text-sec);">${escapeHtml(d.updatedBy || "--")}</td>
+              <td style="font-size:12px;color:var(--text-sec);${isAdminUnlocked ? "" : "display:none;"}">${isAdminUnlocked ? escapeHtml(d.updatedBy || "--") : ""}</td>
               <td>
                 <div class="row-actions">
                   <button type="button" class="btn btn-outline btn-sm" data-action="detail" data-id="${escapeHtml(d.id)}">详情/引用</button>
-                  <button type="button" class="btn btn-outline btn-sm" data-action="edit" data-id="${escapeHtml(d.id)}">编辑</button>
-                  <button type="button" class="btn btn-danger-ghost btn-sm" data-action="delete" data-id="${escapeHtml(d.id)}">删</button>
+                  ${isAdminUnlocked ? `<button type="button" class="btn btn-outline btn-sm" data-action="edit" data-id="${escapeHtml(d.id)}">编辑</button><button type="button" class="btn btn-danger-ghost btn-sm" data-action="delete" data-id="${escapeHtml(d.id)}">删</button>` : ""}
                 </div>
               </td>
             </tr>
@@ -1554,10 +1607,10 @@
                 <div class="ds-card-desc">${escapeHtml(d.notes || d.variables || "点击查看详细字段、访问地址与标准文献引用。")}</div>
               </div>
               <div class="ds-card-foot">
-                <span>维护：${escapeHtml(d.updatedBy || "--")}</span>
+                <span>${isAdminUnlocked ? "维护：" + escapeHtml(d.updatedBy || "--") : "公开共享资源"}</span>
                 <div class="row-actions">
                   <button type="button" class="btn btn-outline btn-sm" data-action="detail" data-id="${escapeHtml(d.id)}">获取 & 引用</button>
-                  <button type="button" class="btn btn-outline btn-sm" data-action="edit" data-id="${escapeHtml(d.id)}">编辑</button>
+                  ${isAdminUnlocked ? `<button type="button" class="btn btn-outline btn-sm" data-action="edit" data-id="${escapeHtml(d.id)}">编辑</button>` : ""}
                 </div>
               </div>
             </div>
@@ -1594,7 +1647,7 @@
             <div class="detail-k">时间覆盖区间</div><div class="detail-v">${escapeHtml(d.startYear)} – ${escapeHtml(d.endYear)} （${escapeHtml(d.temporalFreq)}）</div>
             <div class="detail-k">核心指标/波段</div><div class="detail-v">${escapeHtml(d.variables || "详见源数据文档")}</div>
             <div class="detail-k">科研使用备注</div><div class="detail-v">${escapeHtml(d.notes || "无特殊备注")}</div>
-            <div class="detail-k">最后维护实名</div><div class="detail-v">${escapeHtml(d.updatedBy || "--")} （${escapeHtml(d.updatedAt || "--")}）</div>
+            ${isAdminUnlocked ? `<div class="detail-k">最后维护实名</div><div class="detail-v">${escapeHtml(d.updatedBy || "--")} （${escapeHtml(d.updatedAt || "--")}）</div>` : ""}
           </div>
           <div style="margin-bottom:16px;">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
@@ -1748,6 +1801,12 @@
             );
             const blob = new Blob([JSON.stringify(rawEnvelope, null, 2) + "\n"], { type: "application/json" });
             F308Importer.triggerDownload(blob, "datasets.enc.json");
+            if (result.publicCatalog) {
+              setTimeout(() => {
+                const pubBlob = new Blob([JSON.stringify(result.publicCatalog, null, 2) + "\n"], { type: "application/json" });
+                F308Importer.triggerDownload(pubBlob, "public.json");
+              }, 350);
+            }
           }
           return true;
         } catch (err) {
@@ -1781,22 +1840,35 @@
         btn.disabled = false;
       });
 
-      document.getElementById("btn-switch-operator").addEventListener("click", () => {
-        syncEngine.clearOperatorSession();
-        activePassphrase = "";
-        document.getElementById("gate-passphrase").value = "";
-        document.getElementById("auth-gate-overlay").classList.remove("is-hidden");
+      document.getElementById("btn-switch-operator").addEventListener("click", async () => {
+        if (isAdminUnlocked) {
+          syncEngine.clearOperatorSession();
+          activePassphrase = "";
+          document.getElementById("gate-passphrase").value = "";
+          await loadGuestPublicView();
+          showToast("已退出管理员模式，切换为公开数据浏览（已隐藏人名与内部数据）。", "info");
+        } else {
+          document.getElementById("auth-gate-overlay").classList.remove("is-hidden");
+        }
+      });
+      document.getElementById("btn-gate-cancel").addEventListener("click", () => {
+        document.getElementById("auth-gate-overlay").classList.add("is-hidden");
       });
 
       document.getElementById("btn-force-refresh").addEventListener("click", async () => {
         updateSyncIndicator("SYNCING", "正在核验云端最新版本...");
         try {
+          if (!isAdminUnlocked) {
+            await loadGuestPublicView();
+            showToast(`已刷新至最新公开数据集目录 v${plainDb.version}（共 ${plainDb.datasets.length} 项公开资源）！`, "success");
+            return;
+          }
           const loaded = await syncEngine.fetchLatestEnvelope();
           rawEnvelope = loaded.envelope;
           plainDb = await syncEngine.decryptEnvelope(rawEnvelope, activePassphrase);
           refreshAllViews();
           updateSyncIndicator("OK", `● 已核验最新 v${plainDb.version} (${plainDb.datasets.length} 项)`);
-          showToast(`已同步拉取最新完整版 v${plainDb.version}！`, "success");
+          showToast(`已同步拉取最新完整版 v${plainDb.version}（含全量组内加密台账）！`, "success");
         } catch (err) {
           updateSyncIndicator("WARN", "刷新异常");
           showToast("刷新失败：" + err.message, "error");
@@ -2180,7 +2252,14 @@
         const env = await syncEngine.encryptDatabase(plainDb, activePassphrase);
         const blob = new Blob([JSON.stringify(env, null, 2) + "\n"], { type: "application/json" });
         F308Importer.triggerDownload(blob, "datasets.enc.json");
-        showToast("已生成最新加密包 datasets.enc.json！拖入 GitHub 仓库 data/ 文件夹提交即可。", "success");
+        showToast("已生成最新加密全量包 datasets.enc.json！放入仓库 data/ 目录即可。", "success");
+      });
+
+      document.getElementById("btn-download-pub-json").addEventListener("click", () => {
+        const pubCat = syncEngine.buildSanitizedPublicCatalog(plainDb);
+        const blob = new Blob([JSON.stringify(pubCat, null, 2) + "\n"], { type: "application/json" });
+        F308Importer.triggerDownload(blob, "public.json");
+        showToast("已生成脱敏公开目录 public.json（不含任何成员姓名与内部数据）！放入仓库 data/ 目录即可。", "success");
       });
 
       document.getElementById("btn-rotate-password").addEventListener("click", async function () {
@@ -2222,6 +2301,12 @@
           if (res.mode === "LOCAL_ONLY") {
             const blob = new Blob([JSON.stringify(rawEnvelope, null, 2) + "\n"], { type: "application/json" });
             F308Importer.triggerDownload(blob, "datasets.enc.json");
+            if (result.publicCatalog) {
+              setTimeout(() => {
+                const pubBlob = new Blob([JSON.stringify(result.publicCatalog, null, 2) + "\n"], { type: "application/json" });
+                F308Importer.triggerDownload(pubBlob, "public.json");
+              }, 350);
+            }
           }
           showToast("口令轮换与全库重加密同步完成！", "success");
         } catch (err) {
