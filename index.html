@@ -1279,6 +1279,19 @@
     (function () {
       "use strict";
 
+      if (!window.F308CryptoSync || !window.F308Charts || !window.F308XlsxEngine || !window.F308Importer) {
+        const dot = document.getElementById("sync-status-dot");
+        const label = document.getElementById("sync-status-text");
+        if (dot) dot.className = "sync-dot is-warn";
+        if (label) label.textContent = "缺少 vendor/ 核心脚本目录";
+        const emptyBox = document.getElementById("empty-state-box");
+        if (emptyBox) {
+          emptyBox.style.display = "block";
+          emptyBox.innerHTML = "<strong style='color:#dc2626;'>前端核心模块加载失败（未检测到 vendor/*.js）：</strong><br/>请确认上传至 GitHub 仓库时已将 <code>vendor/</code>、<code>data/</code>、<code>templates/</code> 文件夹与 <code>index.html</code> 一并放在仓库根目录下。";
+        }
+        return;
+      }
+
       const syncEngine = new F308CryptoSync();
       let rawEnvelope = null;
       let currentSourceMode = "STATIC_ORIGIN";
@@ -1365,6 +1378,18 @@
           refreshAllViews();
         } catch (e) {
           console.warn("Public JSON load failed:", e);
+          const isFileProto = window.location.protocol === "file:";
+          updateSyncIndicator(
+            "WARN",
+            isFileProto ? "本地直接双击受浏览器拦截，请通过 HTTP 服务或 GitHub Pages 打开" : "未找到 data/public.json 数据目录"
+          );
+          const emptyBox = document.getElementById("empty-state-box");
+          if (emptyBox) {
+            emptyBox.style.display = "block";
+            emptyBox.innerHTML = isFileProto
+              ? "<strong>提示：浏览器安全策略禁止 file:// 直接读取本地 JSON 数据包。</strong><br/>请在当前目录运行 <code>python -m http.server 8080</code> 后访问 <code>http://localhost:8080</code>，或部署至 GitHub Pages 在线打开。"
+              : "<strong style='color:#dc2626;'>未能加载公开数据目录 <code>data/public.json</code>：</strong><br/>请检查 GitHub 仓库根目录下是否已完整上传 <code>data/public.json</code> 与 <code>data/datasets.enc.json</code>。";
+          }
         }
       }
 
@@ -2301,9 +2326,9 @@
           if (res.mode === "LOCAL_ONLY") {
             const blob = new Blob([JSON.stringify(rawEnvelope, null, 2) + "\n"], { type: "application/json" });
             F308Importer.triggerDownload(blob, "datasets.enc.json");
-            if (result.publicCatalog) {
+            if (res.publicCatalog) {
               setTimeout(() => {
-                const pubBlob = new Blob([JSON.stringify(result.publicCatalog, null, 2) + "\n"], { type: "application/json" });
+                const pubBlob = new Blob([JSON.stringify(res.publicCatalog, null, 2) + "\n"], { type: "application/json" });
                 F308Importer.triggerDownload(pubBlob, "public.json");
               }, 350);
             }

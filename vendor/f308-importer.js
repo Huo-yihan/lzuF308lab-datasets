@@ -278,6 +278,36 @@
       return F308Importer.parseRowsMatrix(rows, operatorLabel);
     }
 
+    static extractFromLegacyHtml(htmlText, operatorLabel) {
+      const raw = String(htmlText || "");
+      if (!raw.trim()) throw new Error("上传的 HTML 文件内容为空。");
+      const doc = new DOMParser().parseFromString(raw, "text/html");
+
+      // 优先尝试从旧版内嵌 JSON 脚本变量中提取数据集数组
+      const scripts = Array.from(doc.querySelectorAll("script"));
+      for (const sc of scripts) {
+        const txt = sc.textContent || "";
+        const match = txt.match(/(?:datasets|DATASETS|initialData|RAW_DATASETS)\s*=\s*(\[[\s\S]*?\])\s*;/);
+        if (match && match[1]) {
+          try {
+            return F308Importer.parseJsonText(match[1], operatorLabel);
+          } catch (e) {}
+        }
+      }
+
+      // 退回解析 HTML <table> 表格行
+      const table = doc.querySelector("table");
+      if (table) {
+        const rows = Array.from(table.querySelectorAll("tr")).map((tr) =>
+          Array.from(tr.querySelectorAll("th, td")).map((cell) => (cell.textContent || "").trim())
+        );
+        if (rows.length > 1) {
+          return F308Importer.parseRowsMatrix(rows, operatorLabel);
+        }
+      }
+      throw new Error("未能在该 HTML 文件中识别出旧版数据集数组或有效表格，请优先上传 .xlsx / .csv / .json 台账。");
+    }
+
     static parseJsonText(jsonStr, operatorLabel) {
       let parsed;
       try {

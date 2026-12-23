@@ -124,7 +124,23 @@ def main():
     env = encrypt_payload(plain_db, pwd)
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump(env, f, ensure_ascii=False, indent=2)
-    print(f"[成功] 已加密打包 {len(datasets)} 项数据集 -> {args.output} (v{args.version})")
+
+    pub_datasets = []
+    for d in datasets:
+        if d.get("accessLevel") == "PUBLIC":
+            copy_d = {k: v for k, v in d.items() if k not in ("updatedBy", "curator")}
+            pub_datasets.append(copy_d)
+    pub_path = os.path.join(os.path.dirname(os.path.abspath(args.output)), "public.json")
+    pub_catalog = {
+        "schema": "LZU_F308_PUBLIC_DB_V2.4",
+        "version": args.version,
+        "updatedAt": now_str,
+        "recordCount": len(pub_datasets),
+        "datasets": pub_datasets,
+    }
+    with open(pub_path, "w", encoding="utf-8") as f:
+        json.dump(pub_catalog, f, ensure_ascii=False, indent=2)
+    print(f"[成功] 已加密打包 {len(datasets)} 项全量数据 -> {args.output}，并同步生成 {len(pub_datasets)} 项脱敏公开目录 -> {pub_path} (v{args.version})")
 
 
 if __name__ == "__main__":

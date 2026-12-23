@@ -651,8 +651,7 @@
           const pubMeta = await pubGet.json();
           pubSha = pubMeta.sha || "";
         }
-        const pubFormatted = JSON.stringify(nextPublicCatalog, null, 2) + "
-";
+        const pubFormatted = JSON.stringify(nextPublicCatalog, null, 2) + "\n";
         const pubPutBody = {
           message: `chore(public): sync sanitized public catalog v${nextVersion} (${nextPublicCatalog.recordCount} public items)`,
           content: utf8ToBase64(pubFormatted),
