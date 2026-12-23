@@ -1,6 +1,6 @@
 /**
- * LZU F308 课题组科研数据中心 v2.0
- * 核心模块 1：强制中文实名门禁、WebCrypto AES-256-GCM 加解密、GitHub API 乐观锁直连同步与 IndexedDB 离线容灾
+ * LZU F308 课题组科研数据中心 v2.4
+ * 核心模块 1：强制中文实名门禁、WebCrypto AES-256-GCM 加解密、GitHub API 乐观锁双轨同步与 IndexedDB 防丢容灾
  */
 (function (global) {
   "use strict";
@@ -84,6 +84,7 @@
       const payload = {
         name: cleanName,
         roleGrade: roleGrade.trim(),
+        remembered: rememberDays > 0,
         boundAt: Date.now(),
         expiresAt: rememberDays > 0 ? Date.now() + rememberDays * 86400 * 1000 : Date.now() + 12 * 3600 * 1000
       };
@@ -162,17 +163,17 @@
     /* ==================== 3. AES-256-GCM 端到端加解密 ==================== */
     async deriveAesKey(passphrase, saltBytes, iterations = 120000) {
       if (!global.crypto || !global.crypto.subtle) {
-        throw new Error("当前浏览器环境未启用 WebCrypto 安全上下文（请使用 HTTPS 链接或 localhost 打开，勿直接双击某些旧版非安全内核）。");
+        throw new Error("当前浏览器环境未启用 WebCrypto 安全上下文（请使用 HTTPS 链接或 localhost 打开）。");
       }
       const enc = new TextEncoder();
-      const baseKey = await crypto.subtle.importKey(
+      const baseKey = await global.crypto.subtle.importKey(
         "raw",
         enc.encode(passphrase),
         "PBKDF2",
         false,
         ["deriveKey"]
       );
-      return crypto.subtle.deriveKey(
+      return global.crypto.subtle.deriveKey(
         {
           name: "PBKDF2",
           salt: saltBytes,
@@ -197,7 +198,7 @@
 
       const key = await this.deriveAesKey(passphrase, saltBytes, iterations);
       try {
-        const plainBuf = await crypto.subtle.decrypt(
+        const plainBuf = await global.crypto.subtle.decrypt(
           { name: "AES-GCM", iv: ivBytes },
           key,
           cipherBytes
@@ -217,8 +218,8 @@
     }
 
     async encryptDatabase(plainDb, passphrase) {
-      const saltBytes = crypto.getRandomValues(new Uint8Array(16));
-      const ivBytes = crypto.getRandomValues(new Uint8Array(12));
+      const saltBytes = global.crypto.getRandomValues(new Uint8Array(16));
+      const ivBytes = global.crypto.getRandomValues(new Uint8Array(12));
       const iterations = 120000;
       const key = await this.deriveAesKey(passphrase, saltBytes, iterations);
 
@@ -227,11 +228,11 @@
         updatedAt: plainDb.updatedAt || formatTimestamp(),
         updatedBy: plainDb.updatedBy || "未知维护人",
         datasets: plainDb.datasets || [],
-        auditLogs: (plainDb.auditLogs || []).slice(0, 500) // 保留最近 500 条高价值审计记录防止体积膨胀
+        auditLogs: (plainDb.auditLogs || []).slice(0, 500)
       };
 
       const encoded = new TextEncoder().encode(JSON.stringify(cleanPayload));
-      const cipherBuf = await crypto.subtle.encrypt(
+      const cipherBuf = await global.crypto.subtle.encrypt(
         { name: "AES-GCM", iv: ivBytes },
         key,
         encoded
@@ -258,11 +259,11 @@
       };
     }
 
-    /* ==================== 4. IndexedDB 本地离线容灾缓存 ==================== */
+    /* ==================== 4. IndexedDB 本地双轨快照（防刷新回退 & 未绑令牌草稿保护） ==================== */
     openCacheDb() {
       return new Promise((resolve, reject) => {
         if (!global.indexedDB) return reject(new Error("IndexedDB unavailable"));
-        const req = indexedDB.open(IDB_NAME, 1);
+        const req = global.indexedDB.open(IDB_NAME, 1);
         req.onupgradeneeded = (e) => {
           const db = e.target.result;
           if (!db.objectStoreNames.contains(IDB_STORE)) {
@@ -274,16 +275,20 @@
       });
     }
 
-    async saveOfflineSnapshot(envelope, sha = "") {
+    async saveOfflineSnapshot(envelope, sha = "", publicCatalog = null, pendingPush = false) {
       try {
+        const prev = await this.loadOfflineSnapshot();
         const db = await this.openCacheDb();
         return new Promise((resolve) => {
           const tx = db.transaction(IDB_STORE, "readwrite");
           tx.objectStore(IDB_STORE).put({
             id: "LATEST_ENVELOPE",
             savedAt: formatTimestamp(),
+            savedAtMs: Date.now(),
             sha: sha,
-            envelope: envelope
+            envelope: envelope,
+            publicCatalog: publicCatalog || (prev && prev.publicCatalog) || null,
+            pendingPush: Boolean(pendingPush)
           });
           tx.oncomplete = () => resolve(true);
           tx.onerror = () => resolve(false);
@@ -307,7 +312,21 @@
       }
     }
 
-    /* ==================== 4.5 脱敏公开目录生成与双通道免登录拉取 ==================== */
+    async clearOfflineSnapshot() {
+      try {
+        const db = await this.openCacheDb();
+        return new Promise((resolve) => {
+          const tx = db.transaction(IDB_STORE, "readwrite");
+          tx.objectStore(IDB_STORE).delete("LATEST_ENVELOPE");
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        });
+      } catch (e) {
+        return false;
+      }
+    }
+
+    /* ==================== 4.5 脱敏公开目录生成与双通道+本地高版本防回退拉取 ==================== */
     buildSanitizedPublicCatalog(plainDb) {
       const publicDatasets = (plainDb.datasets || [])
         .filter((d) => d.accessLevel === "PUBLIC")
@@ -319,14 +338,14 @@
         });
       return {
         schema: "LZU_F308_PUBLIC_DB_V2.4",
-        version: Number(plainDb.version) || 3,
+        version: Number(plainDb.version) || 4,
         updatedAt: plainDb.updatedAt || formatTimestamp(),
         recordCount: publicDatasets.length,
         datasets: publicDatasets
       };
     }
 
-    async fetchLatestPublicCatalog() {
+    async fetchLatestPublicCatalog({ ignoreLocalDraft = false } = {}) {
       const gh = this.getGitHubConfig();
       const publicPath = "data/public.json";
       let staticPub = null;
@@ -347,7 +366,7 @@
         if (!gh.owner || !gh.repo) return;
         try {
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 3500);
+          const timer = setTimeout(() => controller.abort(), gh.token ? 8000 : 4000);
           const headers = { Accept: "application/vnd.github+json" };
           if (gh.token) headers["Authorization"] = `Bearer ${gh.token}`;
           const url = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents/${publicPath}?ref=${encodeURIComponent(gh.branch)}&_t=${Date.now()}`;
@@ -365,20 +384,48 @@
       })();
 
       await Promise.all([staticTask, apiTask]);
+      let remoteChosen = null;
       if (apiPub && staticPub) {
-        return Number(apiPub.catalog.version || 0) >= Number(staticPub.catalog.version || 0) ? apiPub : staticPub;
+        remoteChosen = Number(apiPub.catalog.version || 0) >= Number(staticPub.catalog.version || 0) ? apiPub : staticPub;
+      } else {
+        remoteChosen = apiPub || staticPub;
       }
-      if (apiPub || staticPub) return apiPub || staticPub;
+
+      if (!ignoreLocalDraft) {
+        const cached = await this.loadOfflineSnapshot();
+        if (cached && cached.publicCatalog && Array.isArray(cached.publicCatalog.datasets)) {
+          const localVer = Number(cached.publicCatalog.version || 0);
+          const remoteVer = remoteChosen ? Number(remoteChosen.catalog.version || 0) : -1;
+          // 无论是否已绑 Token，只要本机刚保存/刚推送的版本高于 CDN 尚未刷新的旧版，优先展示本机最新版防止刷新回退！
+          if (localVer > remoteVer) {
+            return {
+              catalog: cached.publicCatalog,
+              source: cached.pendingPush ? "LOCAL_UNSYNCED_DRAFT" : "LOCAL_RECENT_SYNC",
+              pendingPush: Boolean(cached.pendingPush)
+            };
+          }
+        }
+      }
+
+      if (remoteChosen) return remoteChosen;
+
+      const fallbackCached = await this.loadOfflineSnapshot();
+      if (fallbackCached && fallbackCached.publicCatalog) {
+        return {
+          catalog: fallbackCached.publicCatalog,
+          source: "OFFLINE_SNAPSHOT",
+          pendingPush: Boolean(fallbackCached.pendingPush)
+        };
+      }
       throw new Error("无法加载公开数据集目录 data/public.json");
     }
 
-    /* ==================== 5. 双通道防缓存拉取最新版数据包 ==================== */
-    async fetchLatestEnvelope() {
+    /* ==================== 5. 双通道防缓存拉取最新版加密数据包 ==================== */
+    async fetchLatestEnvelope({ ignoreLocalDraft = false } = {}) {
       const gh = this.getGitHubConfig();
       let staticResult = null;
       let apiResult = null;
 
-      // 通道 A：同源静态直拉（支持国内 Cloudflare Pages / Vercel 镜像秒开，强制绕过浏览器缓存）
       const staticPromise = (async () => {
         try {
           const bustUrl = `./${gh.filePath}?t=${Date.now()}`;
@@ -386,19 +433,16 @@
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const env = await res.json();
           if (env && env.ciphertext) {
-            staticResult = { envelope: env, sha: "", source: "STATIC_ORIGIN" };
+            staticResult = { envelope: env, sha: "", source: "STATIC_ORIGIN", pendingPush: false };
           }
-        } catch (e) {
-          // 忽略单通道异常，交由汇总判断
-        }
+        } catch (e) {}
       })();
 
-      // 通道 B：GitHub Contents API 实时校验（绕过 GitHub Pages 构建后 30-60 秒的 CDN 刷新延迟）
       const apiPromise = (async () => {
         if (!gh.owner || !gh.repo) return;
         try {
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), gh.token ? 6500 : 3500);
+          const timer = setTimeout(() => controller.abort(), gh.token ? 8000 : 4000);
           const headers = { Accept: "application/vnd.github+json" };
           if (gh.token) headers["Authorization"] = `Bearer ${gh.token}`;
           const apiUrl = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents/${gh.filePath}?ref=${encodeURIComponent(gh.branch)}&_t=${Date.now()}`;
@@ -414,17 +458,14 @@
             const rawJson = base64ToUtf8(meta.content);
             const env = JSON.parse(rawJson);
             if (env && env.ciphertext) {
-              apiResult = { envelope: env, sha: meta.sha || "", source: "GITHUB_API" };
+              apiResult = { envelope: env, sha: meta.sha || "", source: "GITHUB_API", pendingPush: false };
             }
           }
-        } catch (e) {
-          // 国内网络直连 api.github.com 超时时静默降级至同源通道 A
-        }
+        } catch (e) {}
       })();
 
       await Promise.all([staticPromise, apiPromise]);
 
-      // 择优采用 version 最新的一路，保证“点开链接永远看到最新完整版”
       let chosen = null;
       if (apiResult && staticResult) {
         chosen =
@@ -436,31 +477,33 @@
       }
 
       if (chosen) {
-        // 检查本地是否有更高版本的未推送草稿或缓存
-        const cached = await this.loadOfflineSnapshot();
-        if (
-          cached &&
-          cached.envelope &&
-          Number(cached.envelope.version || 0) > Number(chosen.envelope.version || 0) &&
-          !chosen.sha
-        ) {
-          return {
-            envelope: cached.envelope,
-            sha: cached.sha || "",
-            source: "LOCAL_NEWER_CACHE"
-          };
+        if (!ignoreLocalDraft) {
+          const cached = await this.loadOfflineSnapshot();
+          if (
+            cached &&
+            cached.envelope &&
+            Number(cached.envelope.version || 0) > Number(chosen.envelope.version || 0)
+          ) {
+            // 严禁将远端旧版（如 GitHub Pages 30-90 秒 CDN 构建窗口内的旧版或未绑 Token 时的远端基线）覆盖本机更高版本！
+            return {
+              envelope: cached.envelope,
+              sha: cached.sha || chosen.sha || "",
+              source: cached.pendingPush ? "LOCAL_UNSYNCED_DRAFT" : "LOCAL_RECENT_SYNC",
+              pendingPush: Boolean(cached.pendingPush)
+            };
+          }
         }
-        await this.saveOfflineSnapshot(chosen.envelope, chosen.sha);
+        await this.saveOfflineSnapshot(chosen.envelope, chosen.sha, null, false);
         return chosen;
       }
 
-      // 通道 C：极端断网或校园网波动时，启用 IndexedDB 本地离线加密快照
       const offline = await this.loadOfflineSnapshot();
       if (offline && offline.envelope) {
         return {
           envelope: offline.envelope,
           sha: offline.sha || "",
-          source: "OFFLINE_SNAPSHOT",
+          source: offline.pendingPush ? "LOCAL_UNSYNCED_DRAFT" : "OFFLINE_SNAPSHOT",
+          pendingPush: Boolean(offline.pendingPush),
           savedAt: offline.savedAt
         };
       }
@@ -470,7 +513,7 @@
       );
     }
 
-    /* ==================== 6. GitHub API 免上传直推 + SHA 乐观锁自动合并 ==================== */
+    /* ==================== 6. GitHub API 免上传双轨直推 + SHA 乐观锁自动合并 ==================== */
     async testGitHubConnection(customCfg = null) {
       const gh = customCfg || this.getGitHubConfig();
       if (!gh.token) throw new Error("请先填写 GitHub Fine-grained Personal Access Token。");
@@ -483,7 +526,7 @@
         cache: "no-store"
       });
       if (!res.ok) {
-        throw new Error(`仓库连接失败 (HTTP ${res.status})：请检查仓库名称 ${gh.owner}/${gh.repo} 或 Token 是否授予了 Contents 读写权限。`);
+        throw new Error(`仓库连接失败 (HTTP ${res.status})：请检查仓库名称 ${gh.owner}/${gh.repo} 或 Token 是否有效。`);
       }
       const info = await res.json();
       const canPush = info.permissions ? info.permissions.push : true;
@@ -496,14 +539,47 @@
       };
     }
 
-    /**
-     * 执行变更同步：
-     * @param {Object} options
-     * @param {Function} options.mutator - 接收最新基准 (datasets, auditLogs) 并返回 { datasets, auditEntry } 的纯函数，确保并发冲突时能在远端最新台账上重放变更！
-     * @param {String} options.passphrase - 当前加密口令（或轮换后的新口令）
-     * @param {String} options.decryptPassphrase - 用于解密远端旧包的口令（默认与 passphrase 相同；口令轮换时传入旧口令）
-     * @param {Object} options.fallbackPlainDb - 当未配置 Token 仅本地打包导出时的内存数据库
-     */
+    async _pushPublicCatalogWithRetry(gh, nextPublicCatalog, nextVersion) {
+      const pubApiUrl = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents/data/public.json`;
+      const pubFormatted = JSON.stringify(nextPublicCatalog, null, 2) + "\n";
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const pubGet = await fetch(`${pubApiUrl}?ref=${encodeURIComponent(gh.branch)}&_t=${Date.now()}`, {
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${gh.token}`
+          },
+          cache: "no-store"
+        });
+        let pubSha = "";
+        if (pubGet.ok) {
+          const pubMeta = await pubGet.json();
+          pubSha = pubMeta.sha || "";
+        }
+        const pubPutBody = {
+          message: `chore(public): sync sanitized public catalog v${nextVersion} (${nextPublicCatalog.recordCount} public items)`,
+          content: utf8ToBase64(pubFormatted),
+          branch: gh.branch
+        };
+        if (pubSha) pubPutBody.sha = pubSha;
+
+        const pubPutRes = await fetch(pubApiUrl, {
+          method: "PUT",
+          headers: {
+            Accept: "application/vnd.github+json",
+            Authorization: `Bearer ${gh.token}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify(pubPutBody)
+        });
+        if (pubPutRes.ok) return true;
+        if (pubPutRes.status === 409 && attempt === 0) continue;
+        const errData = await pubPutRes.json().catch(() => ({}));
+        throw new Error(`加密包已更新，但公开目录 data/public.json 同步异常 (HTTP ${pubPutRes.status}: ${errData.message || ""})`);
+      }
+      return false;
+    }
+
     async commitAndSync({
       mutator,
       passphrase,
@@ -518,7 +594,7 @@
       const oldPass = decryptPassphrase || passphrase;
       const nowStr = formatTimestamp();
 
-      // 模式 A：未配置 GitHub Token -> 生成最新加密包写入本地快照并返回供一键下载
+      // 模式 A：未配置 GitHub Token -> 加密写入本机 IndexedDB 防刷新丢失（标记 pendingPush=true）并导出文件
       if (!gh.token) {
         const applied = mutator(
           JSON.parse(JSON.stringify(fallbackPlainDb.datasets)),
@@ -541,144 +617,144 @@
         };
         const nextEnvelope = await this.encryptDatabase(nextPlainDb, passphrase);
         const nextPublicCatalog = this.buildSanitizedPublicCatalog(nextPlainDb);
-        await this.saveOfflineSnapshot(nextEnvelope, "");
+        await this.saveOfflineSnapshot(nextEnvelope, "", nextPublicCatalog, true);
         return {
           mode: "LOCAL_ONLY",
           plainDb: nextPlainDb,
           envelope: nextEnvelope,
           publicCatalog: nextPublicCatalog,
+          pendingPush: true,
           mergedRemote: false
         };
       }
 
-      // 模式 B：已配置 GitHub Token -> 先拉取远端最新 SHA 与密文，实现行级乐观锁重放合并
+      // 模式 B：已配置 GitHub Token -> 拉取远端最新 SHA，带防旧缓存倒退保护 + 409 自动重试
       const apiUrl = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents/${gh.filePath}`;
-      const getRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(gh.branch)}&_t=${Date.now()}`, {
-        headers: {
-          Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${gh.token}`
-        },
-        cache: "no-store"
-      });
 
-      let remoteSha = "";
-      let basePlainDb = fallbackPlainDb;
-      let mergedRemote = false;
-
-      if (getRes.ok) {
-        const remoteMeta = await getRes.json();
-        remoteSha = remoteMeta.sha;
-        const remoteEnv = JSON.parse(base64ToUtf8(remoteMeta.content));
-        if (Number(remoteEnv.version || 0) > Number(fallbackPlainDb.version || 0)) {
-          // 远端已有同门提交了新版本！自动解密远端最新版并在其之上安全重放本次修改
-          basePlainDb = await this.decryptEnvelope(remoteEnv, oldPass);
-          mergedRemote = true;
-        } else {
-          basePlainDb = await this.decryptEnvelope(remoteEnv, oldPass);
-        }
-      } else if (getRes.status !== 404) {
-        throw new Error(`读取 GitHub 远端版本失败 (HTTP ${getRes.status})，请检查网络或 Token 权限。`);
-      }
-
-      const applied = mutator(
-        JSON.parse(JSON.stringify(basePlainDb.datasets)),
-        JSON.parse(JSON.stringify(basePlainDb.auditLogs))
-      );
-
-      const nextVersion = Number(basePlainDb.version || 0) + 1;
-      const auditRecord = {
-        id: "LOG-" + Date.now().toString(36).toUpperCase(),
-        timestamp: nowStr,
-        operator: operator.name,
-        roleGrade: operator.roleGrade,
-        ...applied.auditEntry
-      };
-
-      const nextPlainDb = {
-        version: nextVersion,
-        updatedAt: nowStr,
-        updatedBy: `${operator.name} (${operator.roleGrade})`,
-        datasets: applied.datasets,
-        auditLogs: [auditRecord, ...(basePlainDb.auditLogs || [])]
-      };
-
-      const nextEnvelope = await this.encryptDatabase(nextPlainDb, passphrase);
-      const formattedJson = JSON.stringify(nextEnvelope, null, 2) + "\n";
-      const commitMsg = `chore(data): v${nextVersion} synced by ${operator.name} (${operator.roleGrade}) - ${auditRecord.summary}`;
-
-      const putBody = {
-        message: commitMsg,
-        content: utf8ToBase64(formattedJson),
-        branch: gh.branch
-      };
-      if (remoteSha) putBody.sha = remoteSha;
-
-      const putRes = await fetch(apiUrl, {
-        method: "PUT",
-        headers: {
-          Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${gh.token}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify(putBody)
-      });
-
-      if (putRes.status === 409) {
-        throw new Error("并发写入冲突 (HTTP 409)：同一秒内恰好有其他成员推送了更新，请再点一次保存即可自动合并！");
-      }
-      if (!putRes.ok) {
-        const errData = await putRes.json().catch(() => ({}));
-        throw new Error(`推送至 GitHub 失败 (HTTP ${putRes.status})：${errData.message || "请检查 Token 的 Contents 写权限"}`);
-      }
-
-      const putResult = await putRes.json();
-      const newSha = (putResult.content && putResult.content.sha) || "";
-      await this.saveOfflineSnapshot(nextEnvelope, newSha);
-
-      // 同步更新脱敏公开目录 data/public.json（剔除所有人名与组内受限条目，确保免登录游客打开也是最新公开版）
-      const nextPublicCatalog = this.buildSanitizedPublicCatalog(nextPlainDb);
-      try {
-        const pubApiUrl = `https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents/data/public.json`;
-        const pubGet = await fetch(`${pubApiUrl}?ref=${encodeURIComponent(gh.branch)}&_t=${Date.now()}`, {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const getRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(gh.branch)}&_t=${Date.now()}`, {
           headers: {
             Accept: "application/vnd.github+json",
             Authorization: `Bearer ${gh.token}`
           },
           cache: "no-store"
         });
-        let pubSha = "";
-        if (pubGet.ok) {
-          const pubMeta = await pubGet.json();
-          pubSha = pubMeta.sha || "";
+
+        let remoteSha = "";
+        let basePlainDb = fallbackPlainDb;
+        let mergedRemote = false;
+
+        if (getRes.ok) {
+          const remoteMeta = await getRes.json();
+          remoteSha = remoteMeta.sha;
+          const remoteEnv = JSON.parse(base64ToUtf8(remoteMeta.content));
+          const remoteVer = Number(remoteEnv.version || 0);
+          const localVer = Number(fallbackPlainDb.version || 0);
+          if (remoteVer > localVer) {
+            // 远端已有同门提交了更高版本：自动解密远端最新版并在其之上重放本次修改
+            basePlainDb = await this.decryptEnvelope(remoteEnv, oldPass);
+            mergedRemote = true;
+          } else if (remoteVer === localVer) {
+            basePlainDb = fallbackPlainDb;
+          }
+          // 若 remoteVer < localVer（说明本机含有尚未上云的暂存草稿或刚提交完命中 API 短暂旧缓存），保留本机 fallbackPlainDb 绝不回退！
+        } else if (getRes.status !== 404) {
+          throw new Error(`读取 GitHub 远端版本失败 (HTTP ${getRes.status})，请检查网络或 Token 权限。`);
         }
-        const pubFormatted = JSON.stringify(nextPublicCatalog, null, 2) + "\n";
-        const pubPutBody = {
-          message: `chore(public): sync sanitized public catalog v${nextVersion} (${nextPublicCatalog.recordCount} public items)`,
-          content: utf8ToBase64(pubFormatted),
+
+        const applied = mutator(
+          JSON.parse(JSON.stringify(basePlainDb.datasets)),
+          JSON.parse(JSON.stringify(basePlainDb.auditLogs))
+        );
+
+        const nextVersion = Math.max(Number(basePlainDb.version || 0), Number(fallbackPlainDb.version || 0)) + 1;
+        const auditRecord = {
+          id: "LOG-" + Date.now().toString(36).toUpperCase(),
+          timestamp: nowStr,
+          operator: operator.name,
+          roleGrade: operator.roleGrade,
+          ...applied.auditEntry
+        };
+
+        const nextPlainDb = {
+          version: nextVersion,
+          updatedAt: nowStr,
+          updatedBy: `${operator.name} (${operator.roleGrade})`,
+          datasets: applied.datasets,
+          auditLogs: [auditRecord, ...(basePlainDb.auditLogs || [])]
+        };
+
+        const nextEnvelope = await this.encryptDatabase(nextPlainDb, passphrase);
+        const formattedJson = JSON.stringify(nextEnvelope, null, 2) + "\n";
+        const commitMsg = `chore(data): v${nextVersion} synced by ${operator.name} (${operator.roleGrade}) - ${auditRecord.summary}`;
+
+        const putBody = {
+          message: commitMsg,
+          content: utf8ToBase64(formattedJson),
           branch: gh.branch
         };
-        if (pubSha) pubPutBody.sha = pubSha;
-        await fetch(pubApiUrl, {
+        if (remoteSha) putBody.sha = remoteSha;
+
+        const putRes = await fetch(apiUrl, {
           method: "PUT",
           headers: {
             Accept: "application/vnd.github+json",
             Authorization: `Bearer ${gh.token}`,
             "Content-Type": "application/json"
           },
-          body: JSON.stringify(pubPutBody)
+          body: JSON.stringify(putBody)
         });
-      } catch (pubSyncErr) {
-        console.warn("Public catalog secondary sync warning:", pubSyncErr);
-      }
 
-      return {
-        mode: "GITHUB_SYNCED",
-        plainDb: nextPlainDb,
-        envelope: nextEnvelope,
-        publicCatalog: nextPublicCatalog,
-        sha: newSha,
-        mergedRemote
-      };
+        if (putRes.status === 409 && attempt === 0) {
+          continue; // 自动重拉最新 SHA 并重放合并
+        }
+        if (putRes.status === 409) {
+          throw new Error("并发写入冲突 (HTTP 409)：同一秒内恰好有其他成员推送了更新，请再点一次保存即可自动合并！");
+        }
+        if (!putRes.ok) {
+          const errData = await putRes.json().catch(() => ({}));
+          throw new Error(`推送至 GitHub 失败 (HTTP ${putRes.status})：${errData.message || "请检查 Token 是否授予了 Contents: Read and write 权限"}`);
+        }
+
+        const putResult = await putRes.json();
+        const newSha = (putResult.content && putResult.content.sha) || "";
+        const nextPublicCatalog = this.buildSanitizedPublicCatalog(nextPlainDb);
+
+        // 先写入本机高版本缓存，确保即便立即按 F5 刷新也绝不会退回 GitHub Pages CDN 的旧版本
+        await this.saveOfflineSnapshot(nextEnvelope, newSha, nextPublicCatalog, false);
+
+        await this._pushPublicCatalogWithRetry(gh, nextPublicCatalog, nextVersion);
+
+        return {
+          mode: "GITHUB_SYNCED",
+          plainDb: nextPlainDb,
+          envelope: nextEnvelope,
+          publicCatalog: nextPublicCatalog,
+          pendingPush: false,
+          sha: newSha,
+          mergedRemote
+        };
+      }
+    }
+
+    /**
+     * 当用户先在未绑 Token 状态下编辑了数据（pendingPush=true），随后绑定了 GitHub Token 时，
+     * 一键将当前本机完整台账直推至 GitHub 云端！
+     */
+    async pushPendingDraftToGitHub(currentPlainDb, passphrase) {
+      return this.commitAndSync({
+        mutator: (datasets) => ({
+          datasets,
+          auditEntry: {
+            action: "SYNC_DRAFT",
+            datasetId: "BATCH",
+            datasetTitle: `同步本机暂存台账 (${datasets.length} 项)`,
+            summary: "绑定 GitHub Token 后将本机暂存修改一键双轨推送至云端"
+          }
+        }),
+        passphrase,
+        fallbackPlainDb: currentPlainDb
+      });
     }
   }
 

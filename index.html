@@ -1095,7 +1095,7 @@
           </div>
           <div class="form-group">
             <label class="form-label">数据编号（留空自动生成）</label>
-            <input type="text" id="edit-id" class="form-control" placeholder="如 F308-DS-080" />
+            <input type="text" id="edit-id" class="form-control" placeholder="如 DATA-089 或 SURV-068（可自动生成）" />
           </div>
           <div class="form-group">
             <label class="form-label">发布机构 / 作者团队</label>
@@ -1307,10 +1307,17 @@
         if (thMaint) thMaint.style.display = isAdminUnlocked ? "" : "none";
         const opDisp = document.getElementById("operator-display");
         const opBtn = document.getElementById("btn-switch-operator");
+        const ghBtn = document.getElementById("btn-open-github");
         if (isAdminUnlocked) {
           const op = syncEngine.getSavedOperator();
+          const gh = syncEngine.getGitHubConfig();
           opDisp.textContent = op ? `实名：${op.name} (${op.roleGrade})` : "已解锁全量权限";
           opBtn.textContent = "[退出/锁定]";
+          if (ghBtn) {
+            ghBtn.textContent = gh.token ? "⚙ GitHub 已直连" : "⚙ 绑定 GitHub 直推令牌 (必配)";
+            ghBtn.style.borderColor = gh.token ? "" : "#f59e0b";
+            ghBtn.style.color = gh.token ? "" : "#fde68a";
+          }
         } else {
           opDisp.textContent = "游客浏览 · 公开数据";
           opBtn.textContent = "[登录/管理]";
@@ -1374,7 +1381,13 @@
             datasets: (pubData.datasets || []).map((d) => ({ ...d, updatedBy: "" })),
             auditLogs: []
           };
-          updateSyncIndicator("OK", `v${plainDb.version} · 公开数据视图 (${plainDb.datasets.length} 项)`);
+          const isUnsynced = loadedPub.source === "LOCAL_UNSYNCED_DRAFT";
+          updateSyncIndicator(
+            isUnsynced ? "WARN" : "OK",
+            isUnsynced
+              ? `v${plainDb.version} · 公开视图 (含本机未推云端修改，共 ${plainDb.datasets.length} 项)`
+              : `v${plainDb.version} · 公开数据视图 (${plainDb.datasets.length} 项)`
+          );
           refreshAllViews();
         } catch (e) {
           console.warn("Public JSON load failed:", e);
@@ -1412,7 +1425,7 @@
 
           const sessionPass = syncEngine.getSessionPassphrase();
           if (savedOp && sessionPass) {
-            await unlockWithCredentials(savedOp.name, savedOp.roleGrade, sessionPass, true, true);
+            await unlockWithCredentials(savedOp.name, savedOp.roleGrade, sessionPass, Boolean(savedOp.remembered), true);
           }
         } catch (err) {
           gatePill.innerHTML = `<span style="color:#fca5a5;">● 数据仓连接提示：${escapeHtml(err.message)}</span>`;
@@ -1440,17 +1453,23 @@
           document.getElementById("operator-display").textContent = `实名：${op.name} (${op.roleGrade})`;
 
           const gh = syncEngine.getGitHubConfig();
+          const isWarnState =
+            currentSourceMode === "OFFLINE_SNAPSHOT" ||
+            currentSourceMode === "LOCAL_UNSYNCED_DRAFT" ||
+            !gh.token;
           const sourceLabel =
-            currentSourceMode === "GITHUB_API"
-              ? "GitHub API 实时直连"
-              : currentSourceMode === "OFFLINE_SNAPSHOT"
-                ? "本地离线容灾快照"
-                : currentSourceMode === "LOCAL_NEWER_CACHE"
-                  ? "含本机暂存更新"
-                  : "同源镜像最新节点";
+            currentSourceMode === "LOCAL_UNSYNCED_DRAFT"
+              ? "含本机未推送修改（请点右上角绑定令牌上云）"
+              : currentSourceMode === "LOCAL_RECENT_SYNC"
+                ? "已同步云端最新提交"
+                : currentSourceMode === "GITHUB_API"
+                  ? "GitHub API 实时直连"
+                  : currentSourceMode === "OFFLINE_SNAPSHOT"
+                    ? "本地离线容灾快照"
+                    : "同源镜像最新节点";
           updateSyncIndicator(
-            currentSourceMode === "OFFLINE_SNAPSHOT" || currentSourceMode === "LOCAL_NEWER_CACHE" ? "WARN" : "OK",
-            `v${plainDb.version} · ${sourceLabel}${gh.token ? " (可直推)" : ""}`
+            isWarnState ? "WARN" : "OK",
+            `v${plainDb.version} · ${sourceLabel}${gh.token ? " (已绑直推)" : " (未绑直推令牌)"}`
           );
 
           refreshAllViews();
@@ -1744,13 +1763,16 @@
         document.getElementById("audit-drawer").classList.remove("is-open");
       }
 
-      function generateNextId(datasets) {
+      function generateNextId(datasets, accessOrTier = "PUBLIC") {
+        const isSurvey = /SURV|内部调研|微观调研/.test(String(accessOrTier || ""));
+        const targetPrefix = isSurvey ? "SURV" : "DATA";
+        const regex = new RegExp("^" + targetPrefix + "-(\\d+)$", "i");
         let maxNum = 0;
         datasets.forEach((d) => {
-          const m = String(d.id || "").match(/(\d+)$/);
+          const m = String(d.id || "").trim().match(regex);
           if (m) maxNum = Math.max(maxNum, Number(m[1]));
         });
-        return `F308-DS-${String(maxNum + 1).padStart(3, "0")}`;
+        return `${targetPrefix}-${String(maxNum + 1).padStart(3, "0")}`;
       }
 
       function openEditorModal(datasetId = null) {
@@ -1759,7 +1781,10 @@
         if (!datasetId) {
           document.getElementById("editor-modal-title").textContent = "新增科研数据集";
           document.getElementById("edit-original-id").value = "";
-          document.getElementById("edit-id").value = generateNextId(plainDb.datasets);
+          const initId = generateNextId(plainDb.datasets, "PUBLIC");
+          const idInput = document.getElementById("edit-id");
+          idInput.value = initId;
+          idInput.dataset.autoGenerated = "1";
           document.getElementById("edit-start-year").value = 2000;
           document.getElementById("edit-end-year").value = 2024;
           document.getElementById("edit-freq").value = "年度 / 多期";
@@ -1773,6 +1798,7 @@
           document.getElementById("editor-modal-title").textContent = `编辑数据集 · ${d.id}`;
           document.getElementById("edit-original-id").value = d.id;
           document.getElementById("edit-id").value = d.id;
+          document.getElementById("edit-id").dataset.autoGenerated = "0";
           document.getElementById("edit-title").value = d.title || "";
           document.getElementById("edit-institution").value = d.institution || "";
           document.getElementById("edit-category").value = d.category || "";
@@ -1819,9 +1845,10 @@
               "success"
             );
           } else {
-            updateSyncIndicator("WARN", `v${plainDb.version} · 已暂存本机（未绑定直推令牌）`);
+            currentSourceMode = "LOCAL_UNSYNCED_DRAFT";
+            updateSyncIndicator("WARN", `v${plainDb.version} · 已暂存本机防刷新丢失（请绑定右上角令牌同步至 GitHub）`);
             showToast(
-              `已在本地加密生成 v${plainDb.version} 数据包并自动下载 datasets.enc.json！若绑定右上角⚙直连令牌，下次即可一键直推免下载。`,
+              `修改已加密保存在本机浏览器（刷新页面不会丢失）并下载数据包！若要让全组线上永久生效，请点右上角【⚙ 绑定 GitHub 直推令牌】一键推送上云。`,
               "info"
             );
             const blob = new Blob([JSON.stringify(rawEnvelope, null, 2) + "\n"], { type: "application/json" });
@@ -1881,19 +1908,59 @@
       });
 
       document.getElementById("btn-force-refresh").addEventListener("click", async () => {
+        const snap = await syncEngine.loadOfflineSnapshot();
+        let discardLocal = false;
+        if (snap && snap.pendingPush) {
+          const keepLocal = confirm(
+            `检测到您本机有尚未推送至 GitHub 云端的修改（v${snap.envelope ? snap.envelope.version : plainDb.version}，因尚未绑定 GitHub 直推令牌）。\n\n` +
+            `• 点击【确定】：保留本机修改（推荐随后点击右上角“⚙ 绑定 GitHub 直推令牌”一键推送上云）；\n` +
+            `• 点击【取消】：放弃本机暂存修改，强制还原为 GitHub 仓库当前线上版本。`
+          );
+          if (!keepLocal) {
+            await syncEngine.clearOfflineSnapshot();
+            discardLocal = true;
+          }
+        }
         updateSyncIndicator("SYNCING", "正在核验云端最新版本...");
         try {
           if (!isAdminUnlocked) {
-            await loadGuestPublicView();
-            showToast(`已刷新至最新公开数据集目录 v${plainDb.version}（共 ${plainDb.datasets.length} 项公开资源）！`, "success");
+            const loadedPub = await syncEngine.fetchLatestPublicCatalog({ ignoreLocalDraft: discardLocal });
+            const pubData = loadedPub.catalog;
+            plainDb = {
+              version: pubData.version || 4,
+              updatedAt: pubData.updatedAt || "",
+              updatedBy: "",
+              datasets: (pubData.datasets || []).map((d) => ({ ...d, updatedBy: "" })),
+              auditLogs: []
+            };
+            refreshAllViews();
+            updateSyncIndicator(
+              loadedPub.source === "LOCAL_UNSYNCED_DRAFT" ? "WARN" : "OK",
+              loadedPub.source === "LOCAL_UNSYNCED_DRAFT"
+                ? `v${plainDb.version} · 已保留本机暂存修改 (${plainDb.datasets.length} 项公开)`
+                : `v${plainDb.version} · 公开数据视图 (${plainDb.datasets.length} 项)`
+            );
+            showToast(`已核验公开数据集目录 v${plainDb.version}（共 ${plainDb.datasets.length} 项公开资源）！`, "success");
             return;
           }
-          const loaded = await syncEngine.fetchLatestEnvelope();
+          const loaded = await syncEngine.fetchLatestEnvelope({ ignoreLocalDraft: discardLocal });
           rawEnvelope = loaded.envelope;
+          currentSourceMode = loaded.source;
           plainDb = await syncEngine.decryptEnvelope(rawEnvelope, activePassphrase);
           refreshAllViews();
-          updateSyncIndicator("OK", `● 已核验最新 v${plainDb.version} (${plainDb.datasets.length} 项)`);
-          showToast(`已同步拉取最新完整版 v${plainDb.version}（含全量组内加密台账）！`, "success");
+          const gh = syncEngine.getGitHubConfig();
+          updateSyncIndicator(
+            loaded.source === "LOCAL_UNSYNCED_DRAFT" || !gh.token ? "WARN" : "OK",
+            loaded.source === "LOCAL_UNSYNCED_DRAFT"
+              ? `v${plainDb.version} · 本机暂存未上云 (${plainDb.datasets.length} 项，请绑令牌直推)`
+              : `● 已核验最新 v${plainDb.version} (${plainDb.datasets.length} 项)`
+          );
+          showToast(
+            loaded.source === "LOCAL_UNSYNCED_DRAFT"
+              ? `已保留本机 v${plainDb.version} 修改！请点击右上角【⚙ 绑定 GitHub 直推令牌】推送至云端。`
+              : `已同步核验最新完整版 v${plainDb.version}（共 ${plainDb.datasets.length} 项）！`,
+            "success"
+          );
         } catch (err) {
           updateSyncIndicator("WARN", "刷新异常");
           showToast("刷新失败：" + err.message, "error");
@@ -1991,8 +2058,9 @@
         if (!form.reportValidity()) return;
         const op = syncEngine.getSavedOperator();
         const origId = document.getElementById("edit-original-id").value.trim();
+        const selectedAccVal = document.getElementById("edit-access").value;
         const newRecord = {
-          id: document.getElementById("edit-id").value.trim() || generateNextId(plainDb.datasets),
+          id: document.getElementById("edit-id").value.trim() || generateNextId(plainDb.datasets, selectedAccVal),
           title: document.getElementById("edit-title").value.trim(),
           institution: document.getElementById("edit-institution").value.trim() || "公开科研数据源",
           category: document.getElementById("edit-category").value.trim(),
@@ -2017,7 +2085,7 @@
 
         const ok = await executeSyncMutation((datasets) => {
           if (!origId) {
-            if (datasets.some((x) => x.id === newRecord.id)) newRecord.id = generateNextId(datasets);
+            if (datasets.some((x) => x.id === newRecord.id)) newRecord.id = generateNextId(datasets, newRecord.tierLabel || newRecord.accessLevel);
             return {
               datasets: [newRecord, ...datasets],
               auditEntry: {
@@ -2032,7 +2100,7 @@
             const prev = idx >= 0 ? datasets[idx] : null;
             const changed = [];
             if (prev) {
-              ["title", "category", "spatialScale", "startYear", "endYear", "accessLevel", "url", "extractCode", "notes"].forEach((k) => {
+              ["id", "title", "category", "spatialScale", "startYear", "endYear", "accessLevel", "url", "extractCode", "notes"].forEach((k) => {
                 if (String(prev[k] || "") !== String(newRecord[k] || "")) changed.push(k);
               });
             }
@@ -2178,7 +2246,7 @@
           if (mode === "REPLACE") {
             const reindexed = pendingImportedRecords.map((r, idx) => ({
               ...r,
-              id: r.id ? r.id : `F308-DS-${String(idx + 1).padStart(3, "0")}`
+              id: r.id ? r.id : generateNextId(pendingImportedRecords.slice(0, idx), r.tierLabel || r.accessLevel)
             }));
             return {
               datasets: reindexed,
@@ -2206,7 +2274,7 @@
                 Object.assign(exist, { ...inc, id: exist.id });
                 updated++;
               } else {
-                const assignedId = inc.id && !byId.has(incIdKey) ? inc.id : generateNextId(datasets);
+                const assignedId = inc.id && !byId.has(incIdKey) ? inc.id : generateNextId(datasets, inc.tierLabel || inc.accessLevel);
                 const newRec = { ...inc, id: assignedId };
                 datasets.push(newRec);
                 byId.set(assignedId.toUpperCase(), newRec);
@@ -2250,14 +2318,37 @@
         };
       }
 
-      document.getElementById("btn-save-gh-config").addEventListener("click", () => {
+      document.getElementById("btn-save-gh-config").addEventListener("click", async function () {
         const saved = syncEngine.saveGitHubConfig(readGhFormConfig());
-        showToast(
-          saved.token
-            ? `已在本机浏览器保存 ${saved.owner}/${saved.repo} 直连配置！现在上传 Excel 模板可一键直推同步。`
-            : "已保存仓库信息（当前未绑定令牌，保存修改时将自动下载加密数据包）。",
-          "success"
-        );
+        applyRoleVisibility();
+        if (!saved.token) {
+          showToast("已保存仓库信息（当前未绑定令牌，修改仅暂存本机并下载数据包）。", "info");
+          return;
+        }
+        const snap = await syncEngine.loadOfflineSnapshot();
+        if (isAdminUnlocked && activePassphrase && snap && snap.pendingPush) {
+          this.disabled = true;
+          updateSyncIndicator("SYNCING", "正在将本机暂存修改直推至 GitHub...");
+          try {
+            const res = await syncEngine.pushPendingDraftToGitHub(plainDb, activePassphrase);
+            plainDb = res.plainDb;
+            rawEnvelope = res.envelope;
+            currentSourceMode = "GITHUB_API";
+            refreshAllViews();
+            updateSyncIndicator("OK", `● 已实时同步至 GitHub (v${plainDb.version})`);
+            showToast(`令牌绑定成功，且已自动将您刚才的本机修改同步推送至 GitHub (v${plainDb.version})！`, "success");
+            document.getElementById("github-modal").classList.remove("is-open");
+          } catch (err) {
+            updateSyncIndicator("WARN", "令牌推送校验失败");
+            showToast("令牌已保存，但自动推送暂存修改失败：" + err.message, "error");
+          } finally {
+            this.disabled = false;
+          }
+          return;
+        }
+        updateSyncIndicator("OK", `v${plainDb.version} · 已绑定 GitHub 直推令牌`);
+        showToast(`已在本机浏览器保存 ${saved.owner}/${saved.repo} 直连令牌！现在新增、编辑或上传 Excel 均会自动永久同步至 GitHub。`, "success");
+        document.getElementById("github-modal").classList.remove("is-open");
       });
 
       document.getElementById("btn-test-gh-config").addEventListener("click", async function () {
@@ -2338,6 +2429,17 @@
           showToast("口令轮换失败：" + err.message, "error");
         } finally {
           this.disabled = false;
+        }
+      });
+
+      document.getElementById("edit-id").addEventListener("input", function () {
+        this.dataset.autoGenerated = "0";
+      });
+      document.getElementById("edit-access").addEventListener("change", function () {
+        const origId = document.getElementById("edit-original-id").value.trim();
+        const idInp = document.getElementById("edit-id");
+        if (!origId && idInp.dataset.autoGenerated === "1") {
+          idInp.value = generateNextId(plainDb.datasets, this.value);
         }
       });
 
